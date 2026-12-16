@@ -2026,12 +2026,14 @@ def display_balance_sheet(balance_sheet: Dict[str, Any]):
         st.markdown("**Balance Sheet Summary**")
         if current:
             bs_data = pd.DataFrame([
+                {"Item": "As of (latest filed quarter)", "Value": current.get('date', 'N/A')},
                 {"Item": "Total Assets", "Value": format_large_number(current.get('total_assets'))},
                 {"Item": "Total Liabilities", "Value": format_large_number(current.get('total_liabilities'))},
                 {"Item": "Total Equity", "Value": format_large_number(current.get('total_equity'))},
                 {"Item": "Cash & Equivalents", "Value": format_large_number(current.get('cash_and_equivalents'))},
+                {"Item": "Total Liquid Assets (cash + ST/LT investments)", "Value": format_large_number(current.get('total_cash'))},
                 {"Item": "Total Debt", "Value": format_large_number(current.get('total_debt'))},
-                {"Item": "Net Debt", "Value": format_large_number(current.get('net_debt'))},
+                {"Item": "Net Debt / (Net Cash)", "Value": format_large_number(current.get('net_debt'))},
                 {"Item": "Working Capital", "Value": format_large_number(current.get('working_capital'))},
             ])
             st.dataframe(bs_data, use_container_width=True, hide_index=True)
