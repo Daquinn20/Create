@@ -69,14 +69,27 @@ TOTAL_EQUITY_TAGS = ["StockholdersEquity",
                       "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest"]
 CASH_TAGS = ["CashAndCashEquivalentsAtCarryingValue",
               "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"]
-ST_INVESTMENTS_TAGS = ["ShortTermInvestments", "AvailableForSaleSecuritiesCurrent"]
+ST_INVESTMENTS_TAGS = ["ShortTermInvestments", "AvailableForSaleSecuritiesCurrent",
+                       "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
+                       "MarketableSecuritiesCurrent"]
+# Long-term investments are often two additive lines (AFS noncurrent +
+# other LT investments, e.g. NOW $2.354B + $2.050B = $4.404B at Q3'26);
+# the snapshot builder sums the two component groups.
+LT_INVESTMENTS_TAGS = ["AvailableForSaleSecuritiesDebtSecuritiesNoncurrent",
+                       "AvailableForSaleSecuritiesNoncurrent",
+                       "MarketableSecuritiesNoncurrent",
+                       "LongTermInvestments"]
+LT_INVESTMENTS_OTHER_TAGS = ["OtherLongTermInvestments"]
 CURRENT_ASSETS_TAGS = ["AssetsCurrent"]
 CURRENT_LIABILITIES_TAGS = ["LiabilitiesCurrent"]
 INVENTORY_TAGS = ["InventoryNet"]
 RECEIVABLES_TAGS = ["AccountsReceivableNetCurrent", "ReceivablesNetCurrent"]
-LT_DEBT_TAGS = ["LongTermDebtNoncurrent", "LongTermDebt"]
-ST_DEBT_TAGS = ["LongTermDebtCurrent", "ShortTermBorrowings",
-                "DebtCurrent", "CommercialPaper"]
+LT_DEBT_TAGS = ["LongTermDebtNoncurrent", "LongTermDebt", "DebtNoncurrent"]
+# CommercialPaper last: it is usually a component of ShortTermBorrowings
+# (NOW Q3'26: ST borrowings $2.086B incl. CP $2.10B) — priority merge
+# keeps the broader line and avoids double counting.
+ST_DEBT_TAGS = ["LongTermDebtCurrent", "DebtCurrent", "ShortTermBorrowings",
+                "CommercialPaper"]
 GOODWILL_TAGS = ["Goodwill"]
 INTANGIBLES_TAGS = ["IntangibleAssetsNetExcludingGoodwill",
                     "FiniteLivedIntangibleAssetsNet"]
@@ -107,13 +120,33 @@ def fetch_companyfacts(cik) -> Optional[Dict[str, Any]]:
 def _select_tag_values(facts: Dict[str, Any],
                        tag_candidates: List[str],
                        unit: str = "USD") -> List[Dict[str, Any]]:
+    """Merge candidate tags by (start, end) period, earlier tags winning.
+
+    First-tag-with-any-data selection breaks when an issuer switches
+    tagging mid-history (NOW: LongTermDebtNoncurrent through YE2025,
+    then LongTermDebt in 2026 10-Qs — the old selection returned the
+    dead series, so latest-quarter debt came back empty and stale
+    annual figures survived downstream). Merging keeps the preferred
+    tag where it reports and fills gaps from later candidates.
+    """
     ns = facts.get("facts", {}).get("us-gaap", {})
+    merged: Dict[Any, Dict[str, Any]] = {}
     for tag in tag_candidates:
-        if tag in ns:
-            values = ns[tag].get("units", {}).get(unit) or []
-            if values:
-                return values
-    return []
+        if tag not in ns:
+            continue
+        for v in ns[tag].get("units", {}).get(unit) or []:
+            key = (v.get("start"), v.get("end"))
+            cur = merged.get(key)
+            if cur is None or str(v.get("filed", "")) > str(cur.get("filed", "")):
+                # Within the same tag, later filing wins; across tags the
+                # earlier candidate already in `merged` is only replaced
+                # by a strictly later filing of a fallback tag for the
+                # same period, which is a restatement, not a conflict.
+                if cur is None or cur.get("_tag") == tag:
+                    vv = dict(v)
+                    vv["_tag"] = tag
+                    merged[key] = vv
+    return list(merged.values())
 
 
 def _period_days(v: Dict[str, Any]) -> Optional[int]:
@@ -401,6 +434,8 @@ def get_balance_sheet_snapshots(facts: Dict[str, Any]) -> Dict[str, Dict[str, An
         "total_equity": TOTAL_EQUITY_TAGS,
         "cash_and_equivalents": CASH_TAGS,
         "short_term_investments": ST_INVESTMENTS_TAGS,
+        "_lti_main": LT_INVESTMENTS_TAGS,
+        "_lti_other": LT_INVESTMENTS_OTHER_TAGS,
         "current_assets": CURRENT_ASSETS_TAGS,
         "current_liabilities": CURRENT_LIABILITIES_TAGS,
         "inventory": INVENTORY_TAGS,
@@ -433,12 +468,16 @@ def get_balance_sheet_snapshots(facts: Dict[str, Any]) -> Dict[str, Dict[str, An
         row["total_equity_derived"] = ta - tl if (ta and tl) else None
         cash = row.get("cash_and_equivalents") or 0
         sti = row.get("short_term_investments") or 0
-        row["total_cash"] = cash + sti if (cash or sti) else None
+        lti = (row.pop("_lti_main", None) or 0) + (row.pop("_lti_other", None) or 0)
+        row["long_term_investments"] = lti if lti else None
+        # Total liquid assets incl. long-term investments (cash-only
+        # understated NOW liquidity by $6.6B at Q3'26).
+        row["total_cash"] = cash + sti + lti if (cash or sti or lti) else None
         std = row.get("short_term_debt") or 0
         ltd = row.get("long_term_debt") or 0
         row["total_debt"] = std + ltd if (std or ltd) else None
-        if row["total_debt"] is not None and cash:
-            row["net_debt"] = row["total_debt"] - cash
+        if row["total_debt"] is not None and row["total_cash"]:
+            row["net_debt"] = row["total_debt"] - row["total_cash"]
         else:
             row["net_debt"] = None
         ca = row.get("current_assets")

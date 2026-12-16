@@ -3631,6 +3631,102 @@ def _bs_period_label(stmt: Dict[str, Any]) -> str:
     return d
 
 
+def _latest_quarter_block_from_sec(symbol: str) -> Optional[str]:
+    """SEC companyfacts fallback for the latest-quarter block (FMP
+    quarterly statements returned empty in-app, Dec 2026)."""
+    try:
+        import sec_edgar as sec
+        profile = fmp_get(f"profile/{symbol}") or []
+        cik = profile[0].get("cik") if profile else None
+        if not cik:
+            return None
+        facts = sec.fetch_companyfacts(cik)
+        if not facts:
+            return None
+        snaps = sec.get_balance_sheet_snapshots(facts)
+        if not snaps:
+            return None
+        as_of = sorted(snaps.keys())[-1]
+        bs = snaps[as_of]
+
+        def g(k):
+            return bs.get(k) or 0
+
+        cash, sti, lti = (g("cash_and_equivalents"),
+                          g("short_term_investments"),
+                          g("long_term_investments"))
+        liquid = bs.get("total_cash") or (cash + sti + lti)
+        st_debt, lt_debt = g("short_term_debt"), g("long_term_debt")
+        total_debt = bs.get("total_debt") or (st_debt + lt_debt)
+        net_cash = liquid - total_debt
+        lines = [
+            "=== LATEST FILED QUARTER FINANCIALS (authoritative — supersedes "
+            "any older figures in uploaded/prior documents or memory) ===",
+            f"As of: {as_of} (latest filed quarter, SEC EDGAR)",
+            f"Cash & equivalents: {_fmt_stmt_money(cash)} | "
+            f"Short-term investments: {_fmt_stmt_money(sti)} | "
+            f"Long-term investments: {_fmt_stmt_money(lti)} | "
+            f"Total liquid assets: {_fmt_stmt_money(liquid)}",
+            f"Short-term debt: {_fmt_stmt_money(st_debt)} | "
+            f"Long-term debt: {_fmt_stmt_money(lt_debt)} | "
+            f"Total debt: {_fmt_stmt_money(total_debt)} "
+            f"(excl. capital leases)",
+            f"Net cash / (net debt): {_fmt_stmt_money(net_cash)} "
+            f"[= total liquid assets - total debt]",
+            f"PP&E (net): {_fmt_stmt_money(g('ppe_net'))} | "
+            f"Total assets: {_fmt_stmt_money(g('total_assets'))} | "
+            f"Shareholders' equity: {_fmt_stmt_money(g('total_equity'))}",
+        ]
+        is_rows = sec.get_income_statement_rows(facts)
+        q_keys = sorted(k for k in is_rows if k.endswith("::quarter"))
+        if q_keys:
+            q = is_rows[q_keys[-1]]
+            q_rev = q.get("revenue") or 0
+            if q_rev:
+                lines.append(
+                    f"Latest quarter ({q.get('date')}): revenue "
+                    f"{_fmt_stmt_money(q_rev)}, gross margin "
+                    f"{(q.get('gross_profit') or 0) / q_rev * 100:.1f}%, GAAP "
+                    f"operating margin "
+                    f"{(q.get('operating_income') or 0) / q_rev * 100:.1f}%, "
+                    f"net income {_fmt_stmt_money(q.get('net_income') or 0)}"
+                )
+            if len(q_keys) >= 4:
+                last4 = [is_rows[k] for k in q_keys[-4:]]
+                ttm_rev = sum(r.get("revenue") or 0 for r in last4)
+                if ttm_rev:
+                    ttm = (
+                        f"TTM through {as_of}: revenue "
+                        f"{_fmt_stmt_money(ttm_rev)}, gross margin "
+                        f"{sum(r.get('gross_profit') or 0 for r in last4) / ttm_rev * 100:.1f}%, "
+                        f"GAAP operating margin "
+                        f"{sum(r.get('operating_income') or 0 for r in last4) / ttm_rev * 100:.1f}%"
+                    )
+                    cf_rows = sec.get_cash_flow_rows(facts)
+                    cf_keys = sorted(k for k in cf_rows
+                                     if k.endswith("::quarter"))
+                    if len(cf_keys) >= 4:
+                        cf4 = [cf_rows[k] for k in cf_keys[-4:]]
+                        fcf = sum((r.get("cfo") or 0) - abs(r.get("capex") or 0)
+                                  for r in cf4)
+                        sbc = sum(r.get("sbc") or 0 for r in cf4)
+                        ttm += (f", FCF {_fmt_stmt_money(fcf)}, SBC "
+                                f"{_fmt_stmt_money(sbc)} "
+                                f"({sbc / ttm_rev * 100:.1f}% of revenue)")
+                    lines.append(ttm)
+        lines.append(
+            "Use THESE figures for every balance-sheet, liquidity, leverage "
+            "and margin statement, and state the as-of date. Do not use "
+            "balance-sheet or margin figures from prior reports, uploaded "
+            "documents, or memory where they conflict with this block."
+        )
+        lines.append("=== END LATEST FILED QUARTER FINANCIALS ===")
+        return "\n".join(lines)
+    except Exception as e:
+        logger.warning(f"_latest_quarter_block_from_sec {symbol}: {e}")
+        return None
+
+
 def get_latest_quarter_financials_block(symbol: str) -> Optional[str]:
     """Authoritative latest-filed-quarter financials as a prompt block.
 
@@ -3651,7 +3747,10 @@ def get_latest_quarter_financials_block(symbol: str) -> Optional[str]:
         cf_list = fmp_get(f"cash-flow-statement/{symbol}",
                           {"period": "quarter", "limit": 4})
         if not bs_list or not isinstance(bs_list, list):
-            return None
+            # FMP quarterly statements can come back empty on this plan
+            # (observed Dec 2026) — fall back to SEC companyfacts, which
+            # the report already fetches for the overlay.
+            return _latest_quarter_block_from_sec(symbol)
         bs = bs_list[0]
         as_of = bs.get("date", "")
         period_label = _quarter_label(bs)
@@ -8024,16 +8123,27 @@ def _overlay_sec_data(report: Dict[str, Any], symbol: str) -> None:
         latest_end = sorted(sec_bs.keys())[-1]
         sec_current = sec_bs[latest_end]
         cur = bsm.get("current") or {}
+        # FMP statement aggregates are fuller than SEC tag derivations
+        # (total debt incl. capital leases; liquid assets incl. all
+        # investment lines). When FMP current is the same vintage as the
+        # SEC snapshot, keep FMP aggregates; SEC fills gaps and wins
+        # only when FMP current is an older (annual) statement.
+        fmp_same_vintage = (cur.get("date") or "") >= (sec_current.get("date") or "")
         # Overlay any field that SEC has and FMP has too (preserve FMP-only fields)
         for k in ("total_assets", "total_liabilities", "total_equity",
-                  "cash_and_equivalents", "short_term_investments", "total_cash",
+                  "cash_and_equivalents", "short_term_investments",
+                  "long_term_investments", "total_cash",
                   "accounts_receivable", "inventory", "current_assets",
                   "current_liabilities", "long_term_debt", "short_term_debt",
                   "total_debt", "net_debt", "goodwill", "intangible_assets",
                   "retained_earnings", "working_capital"):
             v = sec_current.get(k)
-            if v is not None:
-                cur[k] = v
+            if v is None:
+                continue
+            if (fmp_same_vintage and cur.get(k)
+                    and k in ("total_debt", "total_cash", "net_debt")):
+                continue
+            cur[k] = v
         cur["date"] = sec_current.get("date") or cur.get("date")
         cur["source"] = "SEC"
         bsm["current"] = cur
