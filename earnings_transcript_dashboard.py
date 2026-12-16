@@ -882,11 +882,19 @@ OUTPUT RULES — FOLLOW EXACTLY:
   full year, long term). If they gave none, say "no timeframe given".
 - Use specific numbers from the transcripts. Not disclosed = say so.
   Never estimate, never report a metric the transcript does not support.
+- CONSISTENCY (hard rule): the Verdict and Bottom line must agree with
+  the MARKET CONTEXT beat/miss data above and with your own Quarter
+  table. Never write "beat on every metric", "beat across the board",
+  or any universal beat/miss claim unless EVERY reported metric,
+  including EPS, actually beat (or missed). If EPS missed, the verdict
+  must not describe the print as a clean beat — name the miss.
 
 ## Verdict
 First line: **POSITIVE**, **NEGATIVE**, or **NEUTRAL**, plus one sentence
 on the single most important reason — forward-looking if possible.
 Then "Bottom line:" and one sentence only.
+Before writing this section, re-check the MARKET CONTEXT beat/miss lines:
+your characterization of the print must match them exactly.
 
 ## What They're Saying About the Future
 First, a markdown guidance table — columns: Metric | Prior Guide |
@@ -962,6 +970,103 @@ def analyze_with_claude(prompt: str) -> str:
         messages=[{"role": "user", "content": prompt}]
     )
     return message.content[0].text
+
+
+_UNIVERSAL_BEAT_RE = re.compile(
+    r"beat (on )?(every|all)( \w+)? (metric|measure|line)|beat across the board|"
+    r"topped (estimates|expectations) across|exceeded expectations across|"
+    r"beat on all fronts|clean sweep",
+    re.IGNORECASE)
+_UNIVERSAL_MISS_RE = re.compile(
+    r"miss(ed)? (on )?(every|all)( \w+)? (metric|measure|line)|missed across the board|"
+    r"fell short across",
+    re.IGNORECASE)
+
+
+def enforce_verdict_consistency(result: str,
+                                market_context: Optional[str]) -> str:
+    """Guard against a verdict that contradicts the beat/miss data.
+
+    The model twice wrote 'beat on every metric' for NOW while EPS had
+    missed (Oct and Dec 2026), despite the miss being in both the market
+    context and its own KPI table. Deterministic check: if the Verdict
+    section makes a universal beat (miss) claim while the most recent
+    EPS line in market context — or the Quarter table — shows a miss
+    (beat), one corrective Claude call rewrites ONLY the Verdict section.
+    If that call fails, a correction line is appended to the verdict
+    rather than emailing a known falsehood.
+    """
+    if not result:
+        return result
+    contradiction = None
+    try:
+        # Most recent EPS beat/miss from market context (first listed).
+        eps_missed = eps_beat = False
+        if market_context:
+            m = re.search(r"EPS BEAT/MISS.*?-\s*[^:]+:\s*(BEAT|MISS)",
+                          market_context, re.IGNORECASE | re.DOTALL)
+            if m:
+                eps_missed = m.group(1).upper() == "MISS"
+                eps_beat = m.group(1).upper() == "BEAT"
+        # Fall back to the report's own Quarter table.
+        if not (eps_missed or eps_beat):
+            eps_row = re.search(r"\|\s*EPS[^|]*\|[^\n]*", result, re.IGNORECASE)
+            if eps_row and re.search(r"\bmiss", eps_row.group(0), re.IGNORECASE):
+                eps_missed = True
+
+        verdict_match = re.search(
+            r"(##\s*Verdict\s*\n)(.*?)(\n##\s|\Z)", result,
+            re.IGNORECASE | re.DOTALL)
+        if not verdict_match:
+            return result
+        verdict_body = verdict_match.group(2)
+
+        if eps_missed and _UNIVERSAL_BEAT_RE.search(verdict_body):
+            contradiction = ("the verdict claims a universal beat but EPS "
+                             "missed estimates")
+        elif eps_beat and _UNIVERSAL_MISS_RE.search(verdict_body):
+            contradiction = ("the verdict claims a universal miss but EPS "
+                             "beat estimates")
+        if not contradiction:
+            return result
+
+        st.warning(f"⚠️ Verdict consistency check: {contradiction}. "
+                   "Rewriting the Verdict section.")
+        facts = market_context or "See the Quarter table in the report."
+        fix_prompt = f"""The Verdict section below contains a factual error: {contradiction}.
+
+BEAT/MISS FACTS:
+{facts}
+
+CURRENT VERDICT SECTION:
+{verdict_body.strip()}
+
+Rewrite ONLY the Verdict section, keeping the same format: first line
+**POSITIVE**, **NEGATIVE**, or **NEUTRAL** plus one sentence, then
+"Bottom line:" and one sentence. The characterization of the print must
+match the beat/miss facts exactly — no universal beat/miss claim unless
+every metric including EPS went the same way. Output the rewritten
+section body only, no heading, no commentary."""
+        corrected = analyze_with_claude(fix_prompt).strip()
+        # Strip a heading if the model added one anyway.
+        corrected = re.sub(r"^##\s*Verdict\s*\n", "", corrected,
+                           flags=re.IGNORECASE)
+        if corrected:
+            return (result[:verdict_match.start(2)] + corrected + "\n"
+                    + result[verdict_match.end(2):])
+        raise ValueError("empty correction")
+    except Exception as e:
+        if not contradiction:
+            return result
+        # Never email a known falsehood: flag it in place.
+        try:
+            return result.replace(
+                "## Verdict",
+                "## Verdict\n\n*[Consistency check: "
+                f"{contradiction}. Automatic correction failed ({e}).]*",
+                1)
+        except Exception:
+            return result
 
 
 def analyze_with_chatgpt(symbol: str, transcripts: List[Dict], company_info: Optional[Dict] = None,
@@ -1745,6 +1850,14 @@ if st.sidebar.button("🔍 Analyze Earnings", type="primary"):
                             st.error(f"Claude fallback error: {ce}")
                 else:
                     st.error(f"ChatGPT error: {e}")
+
+    # Verdict-vs-beat/miss consistency guard (NOW Oct/Dec 2026: verdict
+    # claimed 'beat on every metric' while EPS missed). Runs before the
+    # auto-email so a contradiction never reaches the inbox.
+    if claude_result:
+        claude_result = enforce_verdict_consistency(claude_result, market_context)
+    if chatgpt_result:
+        chatgpt_result = enforce_verdict_consistency(chatgpt_result, market_context)
 
     # Store results in session state for persistence across button clicks
     st.session_state['claude_result'] = claude_result

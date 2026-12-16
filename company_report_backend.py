@@ -763,6 +763,12 @@ Recent Performance:
 Description: {company_data.get('description', 'N/A')[:500]}
 """
 
+    # Latest filed quarter financials — without this the agents have no
+    # balance-sheet data and fill liquidity/leverage claims from memory.
+    lq_block = get_latest_quarter_financials_block(symbol)
+    if lq_block:
+        context += f"\n{lq_block}\n"
+
     # Add prior analysis context if available (increased to 8K per document for deeper insights)
     prior_context = ""
     prior_earnings = company_data.get('prior_earnings_analysis', '')
@@ -981,6 +987,9 @@ directly with a labeled paragraph: \"Analyst Question: ...\".""",
    - Reinvestment runway — incremental ROIC trend
    - Buyback discipline — pace vs. valuation
 
+For every balance-sheet, liquidity, leverage and margin figure, use the
+LATEST FILED QUARTER FINANCIALS block in the context and state its as-of
+date. It supersedes any older figures in uploaded or prior documents.
 Cite the EARNINGS CALL ANALYSIS for any guidance, segment color, or management commentary
 on cash flows. Cite the ANNUAL REPORT ANALYSIS for risk-factor or accounting-policy items.
 If a VALUATION SENSITIVITY ANALYSIS is provided, quantify how earnings-quality shifts
@@ -1118,6 +1127,13 @@ def _build_deep_dive_context(company_data: Dict[str, Any],
         "",
         f"DESCRIPTION:\n{str(company_data.get('description', ''))[:2000]}",
     ]
+
+    # Latest filed quarter financials — without this the specialists have
+    # no balance-sheet data and fill liquidity/leverage/margin claims
+    # from memory or stale uploaded documents.
+    lq_block = get_latest_quarter_financials_block(company_data.get('symbol', ''))
+    if lq_block:
+        lines += ["", lq_block]
 
     earnings = (company_data.get('prior_earnings_analysis') or '')[:DEEP_DIVE_PRIOR_DOC_CAP]
     annual = (company_data.get('prior_annual_report_analysis') or '')[:DEEP_DIVE_PRIOR_DOC_CAP]
@@ -3615,6 +3631,107 @@ def _bs_period_label(stmt: Dict[str, Any]) -> str:
     return d
 
 
+def get_latest_quarter_financials_block(symbol: str) -> Optional[str]:
+    """Authoritative latest-filed-quarter financials as a prompt block.
+
+    The specialist agents previously received NO balance-sheet data, so
+    liquidity/leverage/margin claims were filled in from model memory or
+    stale uploaded documents (e.g. NOW Dec 2026: report claimed 'modest
+    debt / net cash several billion' from the YE2025 balance sheet,
+    missing a ~$6B debt raise in Q2 2026). This block pulls the latest
+    filed quarter from FMP and instructs agents that it supersedes any
+    older figures. Returns None on any failure (agents then behave as
+    before rather than the report crashing).
+    """
+    try:
+        bs_list = fmp_get(f"balance-sheet-statement/{symbol}",
+                          {"period": "quarter", "limit": 1})
+        inc_list = fmp_get(f"income-statement/{symbol}",
+                           {"period": "quarter", "limit": 4})
+        cf_list = fmp_get(f"cash-flow-statement/{symbol}",
+                          {"period": "quarter", "limit": 4})
+        if not bs_list or not isinstance(bs_list, list):
+            return None
+        bs = bs_list[0]
+        as_of = bs.get("date", "")
+        period_label = _quarter_label(bs)
+
+        def g(d, k):
+            return (d or {}).get(k) or 0
+
+        cash = g(bs, "cashAndCashEquivalents")
+        sti = g(bs, "shortTermInvestments")
+        lti = g(bs, "longTermInvestments")
+        liquid = cash + sti + lti
+        st_debt = g(bs, "shortTermDebt")
+        lt_debt = g(bs, "longTermDebt")
+        total_debt = g(bs, "totalDebt") or (st_debt + lt_debt)
+        net_cash = liquid - total_debt
+        ppe = g(bs, "propertyPlantEquipmentNet")
+        total_assets = g(bs, "totalAssets")
+        equity = g(bs, "totalStockholdersEquity")
+
+        lines = [
+            "=== LATEST FILED QUARTER FINANCIALS (authoritative — supersedes "
+            "any older figures in uploaded/prior documents or memory) ===",
+            f"As of: {as_of} ({period_label}, latest filed quarter)",
+            f"Cash & equivalents: {_fmt_stmt_money(cash)} | "
+            f"Short-term investments: {_fmt_stmt_money(sti)} | "
+            f"Long-term investments: {_fmt_stmt_money(lti)} | "
+            f"Total liquid assets: {_fmt_stmt_money(liquid)}",
+            f"Short-term debt: {_fmt_stmt_money(st_debt)} | "
+            f"Long-term debt: {_fmt_stmt_money(lt_debt)} | "
+            f"Total debt: {_fmt_stmt_money(total_debt)}",
+            f"Net cash / (net debt): {_fmt_stmt_money(net_cash)} "
+            f"[= total liquid assets - total debt]",
+            f"PP&E (net): {_fmt_stmt_money(ppe)} | "
+            f"Total assets: {_fmt_stmt_money(total_assets)} | "
+            f"Shareholders' equity: {_fmt_stmt_money(equity)}",
+        ]
+
+        if inc_list and isinstance(inc_list, list) and inc_list:
+            q = inc_list[0]
+            q_rev = g(q, "revenue")
+            if q_rev:
+                lines.append(
+                    f"Latest quarter ({_quarter_label(q)}): revenue "
+                    f"{_fmt_stmt_money(q_rev)}, gross margin "
+                    f"{g(q, 'grossProfit') / q_rev * 100:.1f}%, GAAP operating "
+                    f"margin {g(q, 'operatingIncome') / q_rev * 100:.1f}%, "
+                    f"net income {_fmt_stmt_money(g(q, 'netIncome'))}"
+                )
+            if len(inc_list) >= 4:
+                ttm_rev = sum(g(x, "revenue") for x in inc_list[:4])
+                if ttm_rev:
+                    ttm = (
+                        f"TTM through {as_of}: revenue {_fmt_stmt_money(ttm_rev)}, "
+                        f"gross margin "
+                        f"{sum(g(x, 'grossProfit') for x in inc_list[:4]) / ttm_rev * 100:.1f}%, "
+                        f"GAAP operating margin "
+                        f"{sum(g(x, 'operatingIncome') for x in inc_list[:4]) / ttm_rev * 100:.1f}%"
+                    )
+                    if cf_list and isinstance(cf_list, list) and len(cf_list) >= 4:
+                        fcf_ttm = sum(g(x, "freeCashFlow") for x in cf_list[:4])
+                        sbc_ttm = sum(g(x, "stockBasedCompensation")
+                                      for x in cf_list[:4])
+                        ttm += (f", FCF {_fmt_stmt_money(fcf_ttm)}, SBC "
+                                f"{_fmt_stmt_money(sbc_ttm)} "
+                                f"({sbc_ttm / ttm_rev * 100:.1f}% of revenue)")
+                    lines.append(ttm)
+
+        lines.append(
+            "Use THESE figures for every balance-sheet, liquidity, leverage "
+            "and margin statement, and state the as-of date. Do not use "
+            "balance-sheet or margin figures from prior reports, uploaded "
+            "documents, or memory where they conflict with this block."
+        )
+        lines.append("=== END LATEST FILED QUARTER FINANCIALS ===")
+        return "\n".join(lines)
+    except Exception as e:
+        logger.warning(f"get_latest_quarter_financials_block {symbol}: {e}")
+        return None
+
+
 def _find_prior_year_quarter(quarterlies: List[Dict], target_period: str,
                              target_year: int) -> Optional[Dict]:
     for stmt in quarterlies:
@@ -3836,6 +3953,12 @@ def get_balance_sheet_analysis(symbol: str, language: str = "en") -> Dict[str, A
         def g(d, k): return d.get(k) or 0
         cash_c, cash_p = g(current, "cashAndCashEquivalents"), g(prior, "cashAndCashEquivalents")
         sti_c, sti_p = g(current, "shortTermInvestments"), g(prior, "shortTermInvestments")
+        lti_c, lti_p = g(current, "longTermInvestments"), g(prior, "longTermInvestments")
+        std_c, std_p = g(current, "shortTermDebt"), g(prior, "shortTermDebt")
+        td_c = g(current, "totalDebt") or (std_c + g(current, "longTermDebt"))
+        td_p = g(prior, "totalDebt") or (std_p + g(prior, "longTermDebt"))
+        liquid_c, liquid_p = cash_c + sti_c + lti_c, cash_p + sti_p + lti_p
+        netcash_c, netcash_p = liquid_c - td_c, liquid_p - td_p
         ar_c, ar_p = g(current, "netReceivables"), g(prior, "netReceivables")
         inv_c, inv_p = g(current, "inventory"), g(prior, "inventory")
         ta_c, ta_p = g(current, "totalAssets"), g(prior, "totalAssets")
@@ -3847,6 +3970,9 @@ def get_balance_sheet_analysis(symbol: str, language: str = "en") -> Dict[str, A
         cash_st_c = cash_c + sti_c
         cash_change = _pct_change(cash_c, cash_p)
         sti_change = _pct_change(sti_c, sti_p)
+        lti_change = _pct_change(lti_c, lti_p)
+        std_change = _pct_change(std_c, std_p)
+        td_change = _pct_change(td_c, td_p)
         ar_change = _pct_change(ar_c, ar_p)
         inv_change = _pct_change(inv_c, inv_p)
         ta_change = _pct_change(ta_c, ta_p)
@@ -3885,6 +4011,9 @@ def get_balance_sheet_analysis(symbol: str, language: str = "en") -> Dict[str, A
                 "neg" if (cash_change or 0) < -15 else "warn" if (cash_change or 0) < 0 else "pos", True),
             row("Short-term investments", sti_p, sti_c, sti_change,
                 "pos" if (sti_change or 0) > 5 else None),
+            row("Long-term investments", lti_p, lti_c, lti_change),
+            row("Total liquid assets", liquid_p, liquid_c,
+                _pct_change(liquid_c, liquid_p), None, True),
             row("Accounts receivable", ar_p, ar_c, ar_change,
                 "neg" if (ar_change or 0) > 20 else "warn" if (ar_change or 0) > 5 else None, True),
             row("Inventory", inv_p, inv_c, inv_change,
@@ -3892,8 +4021,15 @@ def get_balance_sheet_analysis(symbol: str, language: str = "en") -> Dict[str, A
             row("Total assets", ta_p, ta_c, ta_change, None, True),
             row("Current liabilities", cl_p, cl_c, cl_change,
                 "pos" if (cl_change or 0) < 0 else "warn" if (cl_change or 0) > 10 else None),
+            row("Short-term debt", std_p, std_c, std_change,
+                "neg" if (std_change or 0) > 10 else None),
             row("Long-term debt", ltd_p, ltd_c, ltd_change,
                 "pos" if (ltd_change or 0) < 0 else "neg" if (ltd_change or 0) > 10 else None, True),
+            row("Total debt", td_p, td_c, td_change,
+                "pos" if (td_change or 0) < 0 else "neg" if (td_change or 0) > 10 else None, True),
+            row("Net cash / (net debt)", netcash_p, netcash_c,
+                _pct_change(netcash_c, netcash_p),
+                "pos" if netcash_c >= 0 else "neg", True),
             row("Total liabilities", tl_p, tl_c, tl_change,
                 "pos" if (tl_change or 0) < 0 else "warn" if (tl_change or 0) > 10 else None, True),
             row("Shareholders' equity", eq_p, eq_c, eq_change,
@@ -3904,6 +4040,11 @@ def get_balance_sheet_analysis(symbol: str, language: str = "en") -> Dict[str, A
             f"Period: {prior_label} to {curr_label}",
             f"Cash: {_fmt_stmt_money(cash_c)} ({_fmt_pct_change(cash_change)} vs prior)",
             f"Short-term investments: {_fmt_stmt_money(sti_c)} ({_fmt_pct_change(sti_change)})",
+            f"Long-term investments: {_fmt_stmt_money(lti_c)} ({_fmt_pct_change(lti_change)})",
+            f"Total liquid assets: {_fmt_stmt_money(liquid_c)}",
+            f"Short-term debt: {_fmt_stmt_money(std_c)} ({_fmt_pct_change(std_change)} vs prior)",
+            f"Total debt: {_fmt_stmt_money(td_c)} ({_fmt_pct_change(td_change)} vs prior)",
+            f"Net cash / (net debt): {_fmt_stmt_money(netcash_c)} (was {_fmt_stmt_money(netcash_p)})",
             f"Accounts receivable: {_fmt_stmt_money(ar_c)} ({_fmt_pct_change(ar_change)} vs prior)",
             f"Inventory: {_fmt_stmt_money(inv_c)} ({_fmt_pct_change(inv_change)})",
             f"Total assets: {_fmt_stmt_money(ta_c)} ({_fmt_pct_change(ta_change)})",
@@ -4195,11 +4336,19 @@ def get_balance_sheet_metrics(symbol: str) -> Dict[str, Any]:
     }
 
     try:
-        # Get current balance sheet - fetch 10 years
+        # Annual history (10 years) for trend series; "current" must come
+        # from the latest FILED QUARTER — using the latest annual here
+        # silently presented year-end figures as current (NOW Dec 2026:
+        # YE2025 debt $2.4B shown while actual Q3'26 debt was $8.4B).
         balance_sheets = fmp_get(f"balance-sheet-statement/{symbol}", {"limit": 10})
+        latest_quarter = fmp_get(f"balance-sheet-statement/{symbol}",
+                                 {"period": "quarter", "limit": 1})
 
         if balance_sheets and len(balance_sheets) > 0:
-            current_bs = balance_sheets[0]
+            current_bs = (latest_quarter[0]
+                          if latest_quarter and isinstance(latest_quarter, list)
+                          and latest_quarter[0].get("date", "") >= balance_sheets[0].get("date", "")
+                          else balance_sheets[0])
 
             # Current balance sheet items
             metrics["current"] = {
@@ -4209,7 +4358,12 @@ def get_balance_sheet_metrics(symbol: str) -> Dict[str, Any]:
                 "total_equity": current_bs.get("totalStockholdersEquity", 0),
                 "cash_and_equivalents": current_bs.get("cashAndCashEquivalents", 0),
                 "short_term_investments": current_bs.get("shortTermInvestments", 0),
-                "total_cash": current_bs.get("cashAndCashEquivalents", 0) + current_bs.get("shortTermInvestments", 0),
+                "long_term_investments": current_bs.get("longTermInvestments", 0),
+                # Total liquid assets incl. long-term investments (excl. LT
+                # investments understated NOW liquidity by $4.4B).
+                "total_cash": (current_bs.get("cashAndCashEquivalents", 0)
+                               + current_bs.get("shortTermInvestments", 0)
+                               + current_bs.get("longTermInvestments", 0)),
                 "accounts_receivable": current_bs.get("netReceivables", 0),
                 "inventory": current_bs.get("inventory", 0),
                 "current_assets": current_bs.get("totalCurrentAssets", 0),
@@ -4217,7 +4371,12 @@ def get_balance_sheet_metrics(symbol: str) -> Dict[str, Any]:
                 "long_term_debt": current_bs.get("longTermDebt", 0),
                 "short_term_debt": current_bs.get("shortTermDebt", 0),
                 "total_debt": current_bs.get("totalDebt", 0),
-                "net_debt": current_bs.get("netDebt", 0),
+                # Net debt vs ALL liquid assets (FMP netDebt excludes
+                # long-term investments from the offset).
+                "net_debt": (current_bs.get("totalDebt", 0)
+                             - current_bs.get("cashAndCashEquivalents", 0)
+                             - current_bs.get("shortTermInvestments", 0)
+                             - current_bs.get("longTermInvestments", 0)),
                 "goodwill": current_bs.get("goodwill", 0),
                 "intangible_assets": current_bs.get("intangibleAssets", 0),
                 "retained_earnings": current_bs.get("retainedEarnings", 0),
