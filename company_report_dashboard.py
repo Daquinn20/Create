@@ -25,6 +25,11 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+
+def _nz(v):
+    """None-safe number for format specs: empty fields print as 0/N/A upstream."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
 # Word document generation
 from docx import Document
 from docx.shared import Inches, Pt, RGBColor
@@ -672,8 +677,8 @@ def _add_deep_dive_word_section(doc, deep_dive: Dict[str, Any]):
     if usage.get('input') or usage.get('output'):
         u = doc.add_paragraph()
         ur = u.add_run(
-            f"Deep-dive token usage: {usage.get('input', 0):,} input / "
-            f"{usage.get('output', 0):,} output ({deep_dive.get('model', '')})"
+            f"Deep-dive token usage: {_nz(usage.get('input', 0)):,} input / "
+            f"{_nz(usage.get('output', 0)):,} output ({deep_dive.get('model', '')})"
         )
         ur.italic = True; ur.font.size = Pt(8); ur.font.color.rgb = MUTED
 
@@ -737,10 +742,10 @@ def generate_word_report(report_data: Dict[str, Any], language: str = "en") -> B
         return f"${val:,.0f}"
 
     # Format values
-    price = f"${overview.get('price', 0):.2f}" if overview.get('price') else "N/A"
+    price = f"${_nz(overview.get('price', 0)):.2f}" if overview.get('price') else "N/A"
     market_cap = fmt_num(overview.get('market_cap', 0))
-    high_52 = f"${overview.get('week_52_high'):.2f}" if isinstance(overview.get('week_52_high'), (int, float)) else "N/A"
-    low_52 = f"${overview.get('week_52_low'):.2f}" if isinstance(overview.get('week_52_low'), (int, float)) else "N/A"
+    high_52 = f"${_nz(overview.get('week_52_high')):.2f}" if isinstance(overview.get('week_52_high'), (int, float)) else "N/A"
+    low_52 = f"${_nz(overview.get('week_52_low')):.2f}" if isinstance(overview.get('week_52_low'), (int, float)) else "N/A"
     beta = overview.get('beta')
     beta_str = f"{beta:.2f}" if isinstance(beta, (int, float)) and beta else "N/A"
     employees = overview.get('employees')
@@ -980,7 +985,7 @@ def generate_word_report(report_data: Dict[str, Any], language: str = "en") -> B
         # Gross Margin row
         margin_table.rows[2].cells[0].text = "Gross Margin"
         for i, m in enumerate(hist_data):
-            margin_table.rows[2].cells[i + 1].text = f"{m.get('gross_margin', 0):.1f}%"
+            margin_table.rows[2].cells[i + 1].text = f"{_nz(m.get('gross_margin', 0)):.1f}%"
         col_offset = len(hist_data)
         if est1:
             gm1 = est1.get('gross_margin')
@@ -993,7 +998,7 @@ def generate_word_report(report_data: Dict[str, Any], language: str = "en") -> B
         # Operating Margin row
         margin_table.rows[3].cells[0].text = "Op. Margin"
         for i, m in enumerate(hist_data):
-            margin_table.rows[3].cells[i + 1].text = f"{m.get('operating_margin', 0):.1f}%"
+            margin_table.rows[3].cells[i + 1].text = f"{_nz(m.get('operating_margin', 0)):.1f}%"
         col_offset = len(hist_data)
         if est1:
             om1 = est1.get('operating_margin')
@@ -1006,7 +1011,7 @@ def generate_word_report(report_data: Dict[str, Any], language: str = "en") -> B
         # Net Margin row
         margin_table.rows[4].cells[0].text = "Net Margin"
         for i, m in enumerate(hist_data):
-            margin_table.rows[4].cells[i + 1].text = f"{m.get('net_margin', 0):.1f}%"
+            margin_table.rows[4].cells[i + 1].text = f"{_nz(m.get('net_margin', 0)):.1f}%"
         col_offset = len(hist_data)
         if est1:
             nm1 = est1.get('net_margin')
@@ -1023,9 +1028,9 @@ def generate_word_report(report_data: Dict[str, Any], language: str = "en") -> B
         # Fallback to simple margins
         margins = revenue_data.get('margins', {})
         if margins:
-            doc.add_paragraph(f"Gross Margin: {margins.get('gross_margin', 0):.2f}%")
-            doc.add_paragraph(f"Operating Margin: {margins.get('operating_margin', 0):.2f}%")
-            doc.add_paragraph(f"Net Margin: {margins.get('net_margin', 0):.2f}%")
+            doc.add_paragraph(f"Gross Margin: {_nz(margins.get('gross_margin', 0)):.2f}%")
+            doc.add_paragraph(f"Operating Margin: {_nz(margins.get('operating_margin', 0)):.2f}%")
+            doc.add_paragraph(f"Net Margin: {_nz(margins.get('net_margin', 0)):.2f}%")
 
     # Segments table
     segments = revenue_data.get('segments', [])
@@ -1386,21 +1391,21 @@ def generate_word_report(report_data: Dict[str, Any], language: str = "en") -> B
     moving_avgs = technical.get('moving_averages', {})
 
     if price_data:
-        doc.add_paragraph(f"Current Price: ${price_data.get('current_price', 0):.2f}")
-        doc.add_paragraph(f"Day Change: {price_data.get('change_percent', 0):+.2f}%")
-        doc.add_paragraph(f"52W High: ${price_data.get('year_high', 0):.2f}")
-        doc.add_paragraph(f"52W Low: ${price_data.get('year_low', 0):.2f}")
+        doc.add_paragraph(f"Current Price: ${_nz(price_data.get('current_price', 0)):.2f}")
+        doc.add_paragraph(f"Day Change: {_nz(price_data.get('change_percent', 0)):+.2f}%")
+        doc.add_paragraph(f"52W High: ${_nz(price_data.get('year_high', 0)):.2f}")
+        doc.add_paragraph(f"52W Low: ${_nz(price_data.get('year_low', 0)):.2f}")
 
     if moving_avgs:
         doc.add_heading("Moving Averages", level=2)
         ma_table = doc.add_table(rows=5, cols=3)
         ma_table.style = 'Table Grid'
         ma_items = [
-            ("SMA 10", f"${moving_avgs.get('sma_10', 0):.2f}", f"{moving_avgs.get('price_vs_sma_10', 0):+.2f}%"),
-            ("SMA 20", f"${moving_avgs.get('sma_20', 0):.2f}", f"{moving_avgs.get('price_vs_sma_20', 0):+.2f}%"),
-            ("SMA 50", f"${moving_avgs.get('sma_50', 0):.2f}", f"{moving_avgs.get('price_vs_sma_50', 0):+.2f}%"),
-            ("SMA 100", f"${moving_avgs.get('sma_100', 0):.2f}", "N/A"),
-            ("SMA 200", f"${moving_avgs.get('sma_200', 0):.2f}", f"{moving_avgs.get('price_vs_sma_200', 0):+.2f}%"),
+            ("SMA 10", f"${_nz(moving_avgs.get('sma_10', 0)):.2f}", f"{_nz(moving_avgs.get('price_vs_sma_10', 0)):+.2f}%"),
+            ("SMA 20", f"${_nz(moving_avgs.get('sma_20', 0)):.2f}", f"{_nz(moving_avgs.get('price_vs_sma_20', 0)):+.2f}%"),
+            ("SMA 50", f"${_nz(moving_avgs.get('sma_50', 0)):.2f}", f"{_nz(moving_avgs.get('price_vs_sma_50', 0)):+.2f}%"),
+            ("SMA 100", f"${_nz(moving_avgs.get('sma_100', 0)):.2f}", "N/A"),
+            ("SMA 200", f"${_nz(moving_avgs.get('sma_200', 0)):.2f}", f"{_nz(moving_avgs.get('price_vs_sma_200', 0)):+.2f}%"),
         ]
         for i, (ma, val, vs) in enumerate(ma_items):
             ma_table.rows[i].cells[0].text = ma
@@ -1523,10 +1528,10 @@ def display_company_details(overview: Dict[str, Any]):
     st.markdown("### 1. Company Details")
 
     # Format values
-    price = f"${overview.get('price', 0):.2f}" if overview.get('price') else "N/A"
+    price = f"${_nz(overview.get('price', 0)):.2f}" if overview.get('price') else "N/A"
     market_cap = format_large_number(overview.get('market_cap', 0))
-    high_52 = f"${overview.get('week_52_high'):.2f}" if isinstance(overview.get('week_52_high'), (int, float)) else "N/A"
-    low_52 = f"${overview.get('week_52_low'):.2f}" if isinstance(overview.get('week_52_low'), (int, float)) else "N/A"
+    high_52 = f"${_nz(overview.get('week_52_high')):.2f}" if isinstance(overview.get('week_52_high'), (int, float)) else "N/A"
+    low_52 = f"${_nz(overview.get('week_52_low')):.2f}" if isinstance(overview.get('week_52_low'), (int, float)) else "N/A"
     beta = overview.get('beta')
     beta_str = f"{beta:.2f}" if isinstance(beta, (int, float)) and beta else "N/A"
     employees = overview.get('employees')
@@ -1631,9 +1636,9 @@ def display_revenue_segments(revenue_data: Dict[str, Any]):
         # Build DataFrame for display
         periods = [m.get('period', 'N/A') for m in hist_data]
         revenues = [format_rev(m.get('revenue', 0)) for m in hist_data]
-        gross_margins = [f"{m['gross_margin']:.1f}%" if m.get('gross_margin') is not None else "N/A" for m in hist_data]
-        operating_margins = [f"{m['operating_margin']:.1f}%" if m.get('operating_margin') is not None else "N/A" for m in hist_data]
-        net_margins = [f"{m['net_margin']:.1f}%" if m.get('net_margin') is not None else "N/A" for m in hist_data]
+        gross_margins = [f"{_nz(m['gross_margin']):.1f}%" if m.get('gross_margin') is not None else "N/A" for m in hist_data]
+        operating_margins = [f"{_nz(m['operating_margin']):.1f}%" if m.get('operating_margin') is not None else "N/A" for m in hist_data]
+        net_margins = [f"{_nz(m['net_margin']):.1f}%" if m.get('net_margin') is not None else "N/A" for m in hist_data]
 
         # Add estimates
         est1 = estimates.get('year_1', {})
@@ -1668,9 +1673,9 @@ def display_revenue_segments(revenue_data: Dict[str, Any]):
         if margins:
             st.markdown("**Margins**")
             margin_df = pd.DataFrame([
-                {"Metric": "Gross Margin", "Value": f"{margins.get('gross_margin', 0):.2f}%"},
-                {"Metric": "Operating Margin", "Value": f"{margins.get('operating_margin', 0):.2f}%"},
-                {"Metric": "Net Margin", "Value": f"{margins.get('net_margin', 0):.2f}%"},
+                {"Metric": "Gross Margin", "Value": f"{_nz(margins.get('gross_margin', 0)):.2f}%"},
+                {"Metric": "Operating Margin", "Value": f"{_nz(margins.get('operating_margin', 0)):.2f}%"},
+                {"Metric": "Net Margin", "Value": f"{_nz(margins.get('net_margin', 0)):.2f}%"},
             ])
             st.dataframe(margin_df, use_container_width=True, hide_index=True)
 
@@ -2043,12 +2048,12 @@ def display_balance_sheet(balance_sheet: Dict[str, Any]):
         liquidity = balance_sheet.get('liquidity_ratios', {})
         if liquidity:
             liq_data = pd.DataFrame([
-                {"Ratio": "Current Ratio", "Value": f"{liquidity.get('current_ratio', 0):.2f}"},
-                {"Ratio": "Quick Ratio", "Value": f"{liquidity.get('quick_ratio', 0):.2f}"},
-                {"Ratio": "Cash Ratio", "Value": f"{liquidity.get('cash_ratio', 0):.2f}"},
-                {"Ratio": "DSO", "Value": f"{liquidity.get('days_sales_outstanding', 0):.0f} days"},
-                {"Ratio": "DIO", "Value": f"{liquidity.get('days_inventory_outstanding', 0):.0f} days"},
-                {"Ratio": "Cash Conversion Cycle", "Value": f"{liquidity.get('cash_conversion_cycle', 0):.0f} days"},
+                {"Ratio": "Current Ratio", "Value": f"{_nz(liquidity.get('current_ratio', 0)):.2f}"},
+                {"Ratio": "Quick Ratio", "Value": f"{_nz(liquidity.get('quick_ratio', 0)):.2f}"},
+                {"Ratio": "Cash Ratio", "Value": f"{_nz(liquidity.get('cash_ratio', 0)):.2f}"},
+                {"Ratio": "DSO", "Value": f"{_nz(liquidity.get('days_sales_outstanding', 0)):.0f} days"},
+                {"Ratio": "DIO", "Value": f"{_nz(liquidity.get('days_inventory_outstanding', 0)):.0f} days"},
+                {"Ratio": "Cash Conversion Cycle", "Value": f"{_nz(liquidity.get('cash_conversion_cycle', 0)):.0f} days"},
             ])
             st.dataframe(liq_data, use_container_width=True, hide_index=True)
 
@@ -2143,11 +2148,11 @@ def display_technical_analysis(technical: Dict[str, Any]):
     with col1:
         st.markdown("**Price Summary**")
         if price_data:
-            st.metric("Current Price", f"${price_data.get('current_price', 0):.2f}")
-            st.metric("Day Change", f"{price_data.get('change_percent', 0):+.2f}%")
-            st.metric("52W High", f"${price_data.get('year_high', 0):.2f}")
-            st.metric("52W Low", f"${price_data.get('year_low', 0):.2f}")
-            st.metric("% from 52W High", f"{price_data.get('pct_from_52w_high', 0):+.1f}%")
+            st.metric("Current Price", f"${_nz(price_data.get('current_price', 0)):.2f}")
+            st.metric("Day Change", f"{_nz(price_data.get('change_percent', 0)):+.2f}%")
+            st.metric("52W High", f"${_nz(price_data.get('year_high', 0)):.2f}")
+            st.metric("52W Low", f"${_nz(price_data.get('year_low', 0)):.2f}")
+            st.metric("% from 52W High", f"{_nz(price_data.get('pct_from_52w_high', 0)):+.1f}%")
 
     # Moving Averages
     moving_avgs = technical.get('moving_averages', {})
@@ -2155,11 +2160,11 @@ def display_technical_analysis(technical: Dict[str, Any]):
         st.markdown("**Moving Averages**")
         if moving_avgs:
             ma_data = pd.DataFrame([
-                {"MA": "SMA 10", "Value": f"${moving_avgs.get('sma_10', 0):.2f}", "vs Price": f"{moving_avgs.get('price_vs_sma_10', 0):+.2f}%"},
-                {"MA": "SMA 20", "Value": f"${moving_avgs.get('sma_20', 0):.2f}", "vs Price": f"{moving_avgs.get('price_vs_sma_20', 0):+.2f}%"},
-                {"MA": "SMA 50", "Value": f"${moving_avgs.get('sma_50', 0):.2f}", "vs Price": f"{moving_avgs.get('price_vs_sma_50', 0):+.2f}%"},
-                {"MA": "SMA 100", "Value": f"${moving_avgs.get('sma_100', 0):.2f}", "vs Price": "N/A"},
-                {"MA": "SMA 200", "Value": f"${moving_avgs.get('sma_200', 0):.2f}", "vs Price": f"{moving_avgs.get('price_vs_sma_200', 0):+.2f}%"},
+                {"MA": "SMA 10", "Value": f"${_nz(moving_avgs.get('sma_10', 0)):.2f}", "vs Price": f"{_nz(moving_avgs.get('price_vs_sma_10', 0)):+.2f}%"},
+                {"MA": "SMA 20", "Value": f"${_nz(moving_avgs.get('sma_20', 0)):.2f}", "vs Price": f"{_nz(moving_avgs.get('price_vs_sma_20', 0)):+.2f}%"},
+                {"MA": "SMA 50", "Value": f"${_nz(moving_avgs.get('sma_50', 0)):.2f}", "vs Price": f"{_nz(moving_avgs.get('price_vs_sma_50', 0)):+.2f}%"},
+                {"MA": "SMA 100", "Value": f"${_nz(moving_avgs.get('sma_100', 0)):.2f}", "vs Price": "N/A"},
+                {"MA": "SMA 200", "Value": f"${_nz(moving_avgs.get('sma_200', 0)):.2f}", "vs Price": f"{_nz(moving_avgs.get('price_vs_sma_200', 0)):+.2f}%"},
             ])
             st.dataframe(ma_data, use_container_width=True, hide_index=True)
 
@@ -2172,15 +2177,15 @@ def display_technical_analysis(technical: Dict[str, Any]):
 
         rsi = momentum.get('rsi', {})
         if rsi:
-            st.metric("RSI (14)", f"{rsi.get('value', 50):.1f} - {rsi.get('signal', 'Neutral')}")
+            st.metric("RSI (14)", f"{_nz(rsi.get('value', 50)):.1f} - {rsi.get('signal', 'Neutral')}")
 
         macd = momentum.get('macd', {})
         if macd:
-            st.metric("MACD", f"{macd.get('macd_line', 0):.4f} ({macd.get('signal', 'N/A')})")
+            st.metric("MACD", f"{_nz(macd.get('macd_line', 0)):.4f} ({macd.get('signal', 'N/A')})")
 
         stoch = momentum.get('stochastic', {})
         if stoch:
-            st.metric("Stochastic %K", f"{stoch.get('k', 50):.1f} ({stoch.get('signal', 'Neutral')})")
+            st.metric("Stochastic %K", f"{_nz(stoch.get('k', 50)):.1f} ({stoch.get('signal', 'Neutral')})")
 
         if trend:
             # Overall Trend with signal
@@ -2220,22 +2225,22 @@ def display_technical_analysis(technical: Dict[str, Any]):
             atr = volatility.get('atr', {})
             bb = volatility.get('bollinger_bands', {})
             if atr:
-                st.write(f"ATR (14): {atr.get('value', 0):.2f} ({atr.get('atr_percent', 0):.2f}%)")
+                st.write(f"ATR (14): {_nz(atr.get('value', 0)):.2f} ({_nz(atr.get('atr_percent', 0)):.2f}%)")
             if bb:
-                st.write(f"Bollinger Upper: ${bb.get('upper', 0):.2f}")
-                st.write(f"Bollinger Middle: ${bb.get('middle', 0):.2f}")
-                st.write(f"Bollinger Lower: ${bb.get('lower', 0):.2f}")
-                st.write(f"BB Width: {bb.get('width', 0):.2f}%")
-                st.write(f"BB %B: {bb.get('percent_b', 0):.2f}% ({bb.get('signal', 'N/A')})")
+                st.write(f"Bollinger Upper: ${_nz(bb.get('upper', 0)):.2f}")
+                st.write(f"Bollinger Middle: ${_nz(bb.get('middle', 0)):.2f}")
+                st.write(f"Bollinger Lower: ${_nz(bb.get('lower', 0)):.2f}")
+                st.write(f"BB Width: {_nz(bb.get('width', 0)):.2f}%")
+                st.write(f"BB %B: {_nz(bb.get('percent_b', 0)):.2f}% ({bb.get('signal', 'N/A')})")
 
         with col2:
             st.markdown("**Support/Resistance**")
             if support_resistance:
-                st.write(f"Pivot Point: ${support_resistance.get('pivot', 0):.2f}")
-                st.write(f"Resistance 1: ${support_resistance.get('resistance_1', 0):.2f}")
-                st.write(f"Resistance 2: ${support_resistance.get('resistance_2', 0):.2f}")
-                st.write(f"Support 1: ${support_resistance.get('support_1', 0):.2f}")
-                st.write(f"Support 2: ${support_resistance.get('support_2', 0):.2f}")
+                st.write(f"Pivot Point: ${_nz(support_resistance.get('pivot', 0)):.2f}")
+                st.write(f"Resistance 1: ${_nz(support_resistance.get('resistance_1', 0)):.2f}")
+                st.write(f"Resistance 2: ${_nz(support_resistance.get('resistance_2', 0)):.2f}")
+                st.write(f"Support 1: ${_nz(support_resistance.get('support_1', 0)):.2f}")
+                st.write(f"Support 2: ${_nz(support_resistance.get('support_2', 0)):.2f}")
 
 
 def display_risks(risks: Dict[str, Any]):
@@ -2293,9 +2298,9 @@ def display_management(management: Dict[str, Any]):
         st.markdown("**Insider Trading (Last 3 Months)**")
         col1, col2 = st.columns(2)
         with col1:
-            st.metric("Buys", f"{insider_trading.get('buys_count', 0)} (${insider_trading.get('buys_value', 0):,.0f})")
+            st.metric("Buys", f"{insider_trading.get('buys_count', 0)} (${_nz(insider_trading.get('buys_value', 0)):,.0f})")
         with col2:
-            st.metric("Sells", f"{insider_trading.get('sells_count', 0)} (${insider_trading.get('sells_value', 0):,.0f})")
+            st.metric("Sells", f"{insider_trading.get('sells_count', 0)} (${_nz(insider_trading.get('sells_value', 0)):,.0f})")
 
 
 def display_competitive_analysis(comp_analysis: Dict[str, Any]):
@@ -2403,8 +2408,8 @@ def display_deep_dive(deep_dive: Dict[str, Any]):
     usage = deep_dive.get("token_usage", {}) or {}
     if usage.get("input") or usage.get("output"):
         st.caption(
-            f"Token usage — input {usage.get('input', 0):,}  ·  "
-            f"output {usage.get('output', 0):,}"
+            f"Token usage — input {_nz(usage.get('input', 0)):,}  ·  "
+            f"output {_nz(usage.get('output', 0)):,}"
         )
 
 
@@ -2740,7 +2745,7 @@ def main():
                     if _usage:
                         logger.info(
                             f"Opus deep dive [{symbol}] token usage — "
-                            f"input={_usage.get('input', 0):,}  output={_usage.get('output', 0):,}"
+                            f"input={_nz(_usage.get('input', 0)):,}  output={_nz(_usage.get('output', 0)):,}"
                         )
                     if deep_dive.get("status") == "skipped":
                         st.sidebar.warning("Opus deep dive skipped — ANTHROPIC_API_KEY missing.")
@@ -2836,7 +2841,10 @@ def main():
                         else:
                             st.error(message)
             except Exception as e:
+                import traceback
+                logger.error(f"Report export failed: {e}\n{traceback.format_exc()}")
                 st.error(f"Error generating reports: {e}")
+                st.code(traceback.format_exc())
 
         st.divider()
 

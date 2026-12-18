@@ -3268,8 +3268,10 @@ def get_recent_highlights(symbol: str, language: str = "en") -> Dict[str, Any]:
             qoq = qoq_texts.get(language, qoq_texts["en"])
 
             for i in range(len(result["quarterly_data"]) - 1):
-                current = result["quarterly_data"][i]
-                previous = result["quarterly_data"][i + 1]
+                current = {k: (v if v is not None else 0)
+                           for k, v in result["quarterly_data"][i].items()}
+                previous = {k: (v if v is not None else 0)
+                            for k, v in result["quarterly_data"][i + 1].items()}
                 curr_q = current["quarter"]
                 prev_q = previous["quarter"]
 

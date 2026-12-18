@@ -49,6 +49,11 @@ GRID  = RGBColor(211, 220, 230)
 ROW   = RGBColor(248, 250, 252)
 
 
+def _nz(v):
+    """None-safe number for format specs: empty fields print as 0/N/A upstream."""
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
 def tone_colors(tone: str) -> Tuple[RGBColor, RGBColor]:
     """Return (bg_fill, accent) for a tone label."""
     if tone in ("pos", "positive", "buy", "green"):
@@ -1599,7 +1604,7 @@ def slide_snapshot_with_brief(prs, report: Dict[str, Any],
     kpis = [
         {"label": "PRICE",
          "value": f"${current_price:,.2f}" if current_price else "N/A",
-         "sub": f"{price_data.get('change_percent', 0):+.2f}% today" if price_data.get("change_percent") is not None else "",
+         "sub": f"{_nz(price_data.get('change_percent', 0)):+.2f}% today" if price_data.get("change_percent") is not None else "",
          "tone": ""},
         {"label": "MARKET CAP", "value": fmt_money(market_cap, 1), "sub": "", "tone": ""},
         {"label": "ENTERPRISE VALUE", "value": fmt_money(ev_approx, 1), "sub": "", "tone": ""},
@@ -1684,7 +1689,7 @@ def slide_snapshot(prs, report: Dict[str, Any]) -> None:
     kpis = [
         {"label": "PRICE",
          "value": f"${current_price:,.2f}" if current_price else "N/A",
-         "sub": f"{price_data.get('change_percent', 0):+.2f}% today" if price_data.get("change_percent") is not None else "",
+         "sub": f"{_nz(price_data.get('change_percent', 0)):+.2f}% today" if price_data.get("change_percent") is not None else "",
          "tone": ""},
         {"label": "MARKET CAP", "value": fmt_money(market_cap, 1), "sub": "", "tone": ""},
         {"label": "ENTERPRISE VALUE", "value": fmt_money(ev_approx, 1), "sub": "", "tone": ""},
